@@ -31,6 +31,27 @@ final class GameStore: ObservableObject {
         return state.players[state.currentPlayerIndex]
     }
 
+    /// How many property cards a player owns (for the balance pill).
+    func propertyCount(for playerID: UUID) -> Int {
+        state.propertyOwners.values.filter { $0 == playerID }.count
+    }
+
+    /// The properties a player owns, sorted by name (for Trade & Sell).
+    func propertiesOwned(by playerID: UUID) -> [OwnedProperty] {
+        state.propertyOwners
+            .filter { $0.value == playerID }
+            .map { OwnedProperty(code: $0.key, name: state.propertyNames[$0.key] ?? "Property") }
+            .sorted { $0.name < $1.name }
+    }
+
+    /// Sets (or clears) a player's photo.
+    func setPhoto(playerID: UUID, photoData: Data?) {
+        var next = state
+        guard let index = next.players.firstIndex(where: { $0.id == playerID }) else { return }
+        next.players[index].photoData = photoData
+        state = next
+    }
+
     // MARK: - Setup
 
     func startGame(players: [Player], startingBalance: Int) {
@@ -147,9 +168,39 @@ final class GameStore: ObservableObject {
         state = next
     }
 
+    /// Current player sells one of their properties back to the bank.
+    func sellPropertyToBank(code: String, amount: Int) {
+        guard let player = currentPlayer, amount >= 0,
+              state.propertyOwners[code] == player.id else { return }
+        let label = propertyName(for: code) ?? "a property"
+        var next = state
+        next.propertyOwners.removeValue(forKey: code)
+        state = next
+        apply(summary: "\(player.name) sold \(label) to the bank for \(amount.moneyText)",
+              changes: [BalanceChange(playerID: player.id, delta: amount)])
+    }
+
+    /// Current player trades one of their properties to another
+    /// player, who pays them the agreed amount (M0 = a gift).
+    func tradeProperty(code: String, to recipientID: UUID, amount: Int) {
+        guard let player = currentPlayer, amount >= 0,
+              state.propertyOwners[code] == player.id,
+              let recipient = state.players.first(where: { $0.id == recipientID }),
+              recipient.id != player.id else { return }
+        let label = propertyName(for: code) ?? "a property"
+        var next = state
+        next.propertyOwners[code] = recipient.id
+        state = next
+        apply(summary: "\(player.name) traded \(label) to \(recipient.name) for \(amount.moneyText)",
+              changes: [
+                  BalanceChange(playerID: recipient.id, delta: -amount),
+                  BalanceChange(playerID: player.id, delta: amount)
+              ])
+    }
+
     func passGO() {
         guard let player = currentPlayer else { return }
-        apply(summary: "\(player.name) passed GO +$200",
+        apply(summary: "\(player.name) passed GO +\(200.moneyText)",
               changes: [BalanceChange(playerID: player.id, delta: 200)])
     }
 

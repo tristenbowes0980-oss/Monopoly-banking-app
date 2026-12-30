@@ -2,53 +2,108 @@ import SwiftUI
 import AVFoundation
 import UIKit
 
-/// Camera scanner used ONCE per player during setup to link their card.
-/// If the camera is unavailable or permission is denied, the typed
-/// card-code field in setup always works as the fallback.
+/// Camera scanner for player cards (once each, during setup) and
+/// property cards (during the game). When a player is passed in,
+/// their balance pill shows under the banner. If the camera is
+/// unavailable or permission is denied, the typed card-code field
+/// in setup always works as the fallback.
 struct CardScannerView: View {
+    var player: Player? = nil
+    var propertyCount: Int = 0
     var onFound: (String) -> Void
+
     @Environment(\.dismiss) private var dismiss
     @State private var cameraDenied = false
+    @State private var showingHelp = false
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                if cameraDenied {
-                    VStack(spacing: 16) {
-                        Image(systemName: "camera.fill")
-                            .font(.system(size: 48))
-                            .foregroundColor(.gray)
-                        Text("Camera is off for this app.")
-                            .font(.headline)
-                        Text("Type the card code instead, or turn the camera on in Settings.")
-                            .multilineTextAlignment(.center)
-                            .foregroundColor(.secondary)
-                            .padding(.horizontal, 32)
-                    }
-                } else {
-                    ScannerRepresentable(
-                        onFound: { code in
-                            onFound(code)
-                            dismiss()
-                        },
-                        onDenied: { cameraDenied = true }
-                    )
-                    .ignoresSafeArea()
+        ZStack {
+            Color.black.ignoresSafeArea()
 
-                    RoundedRectangle(cornerRadius: 20)
-                        .stroke(Color.white, lineWidth: 4)
-                        .frame(width: 280, height: 180)
-                        .shadow(radius: 8)
-                }
+            if cameraDenied {
+                PatternBackground()
+                deniedCard
+            } else {
+                ScannerRepresentable(
+                    onFound: { code in
+                        onFound(code)
+                        dismiss()
+                    },
+                    onDenied: { cameraDenied = true }
+                )
+                .ignoresSafeArea()
+
+                scanFrame
             }
-            .navigationTitle("Scan Card")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
+
+            VStack(spacing: 14) {
+                topBar
+                BannerView(text: "SCAN CARD")
+                if let player {
+                    BalancePill(player: player, propertyCount: propertyCount)
                 }
+                Spacer()
+                WhiteGlossyButton(title: "HELP",
+                                  systemName: "questionmark.circle.fill",
+                                  fontSize: 22) {
+                    showingHelp = true
+                }
+                .frame(maxWidth: 220)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
         }
+        .alert("How scanning works", isPresented: $showingHelp) {
+            Button("Got it", role: .cancel) {}
+        } message: {
+            Text("Point the camera at the QR code on a property card to buy it or pay rent. During setup, scan each player's card once to link it. No camera? Type the card code in setup instead.")
+        }
+    }
+
+    // MARK: - Pieces
+
+    private var topBar: some View {
+        HStack {
+            CircleIconButton(systemName: "chevron.left") { dismiss() }
+            Spacer()
+            CircleIconButton(systemName: "gearshape.fill") { showingHelp = true }
+        }
+    }
+
+    /// White rounded-square frame with a QR icon in its corner.
+    private var scanFrame: some View {
+        RoundedRectangle(cornerRadius: 36, style: .continuous)
+            .stroke(Color.white, lineWidth: 6)
+            .frame(width: 270, height: 270)
+            .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
+            .overlay(alignment: .topTrailing) {
+                Image(systemName: "qrcode")
+                    .font(.system(size: 34, weight: .bold))
+                    .foregroundColor(.white)
+                    .shadow(color: Color.black.opacity(0.4), radius: 4, y: 2)
+                    .padding(16)
+            }
+            .offset(y: 30)
+    }
+
+    private var deniedCard: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "camera.fill")
+                .font(.system(size: 48))
+                .foregroundColor(Theme.bgGreenDark)
+            Text("Camera is off for this app.")
+                .font(.roundedBlack(20))
+                .foregroundColor(Theme.ink)
+            Text("Type the card code instead, or turn the camera on in Settings.")
+                .font(.system(size: 16, weight: .semibold, design: .rounded))
+                .multilineTextAlignment(.center)
+                .foregroundColor(.secondary)
+        }
+        .padding(24)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .shadow(color: Color.black.opacity(0.22), radius: 8, y: 4)
+        .padding(.horizontal, 32)
     }
 }
 

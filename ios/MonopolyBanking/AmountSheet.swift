@@ -22,18 +22,18 @@ struct AmountSheet: View {
     var body: some View {
         NavigationStack {
             ZStack {
-                Theme.cream.ignoresSafeArea()
+                PatternBackground()
                 ScrollView {
                     VStack(spacing: 16) {
                         if let current = store.currentPlayer {
-                            Text("\(current.token) \(current.name)  •  \(current.balance.moneyText)")
-                                .font(.headline)
-                                .foregroundColor(Theme.ink)
+                            BalancePill(player: current,
+                                        propertyCount: store.propertyCount(for: current.id))
                         }
 
-                        Text(amount == 0 ? "$0" : amount.moneyText)
-                            .font(.system(size: 52, weight: .black, design: .rounded))
-                            .foregroundColor(Theme.deepGreen)
+                        Text(amount.moneyText)
+                            .font(.roundedBlack(56))
+                            .foregroundColor(.white)
+                            .shadow(color: Color.black.opacity(0.3), radius: 4, y: 2)
 
                         if action == .payPlayer {
                             recipientPicker
@@ -43,14 +43,17 @@ struct AmountSheet: View {
                         keypad
                         confirmButton
                     }
-                    .padding(16)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
                 }
             }
             .navigationTitle(action.title)
             .navigationBarTitleDisplayMode(.inline)
+            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") { dismiss() }
+                        .foregroundColor(.white)
                 }
             }
         }
@@ -66,21 +69,29 @@ struct AmountSheet: View {
     private var recipientPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Pay to")
-                .font(.headline)
-                .foregroundColor(Theme.ink)
+                .font(.roundedBlack(17))
+                .foregroundColor(.white)
+                .shadow(color: Color.black.opacity(0.3), radius: 3, y: 2)
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
                 ForEach(otherPlayers) { player in
                     Button {
                         recipientID = player.id
                     } label: {
-                        Text("\(player.token) \(player.name)")
-                            .font(.headline)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 14)
-                            .background(recipientID == player.id ? player.color.color : Color.white)
-                            .foregroundColor(recipientID == player.id ? .white : Theme.ink)
-                            .cornerRadius(14)
+                        HStack(spacing: 8) {
+                            PlayerAvatar(player: player, size: 38, ringWidth: 3)
+                            Text(player.name)
+                                .font(.system(size: 16, weight: .heavy, design: .rounded))
+                                .lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .padding(.horizontal, 8)
+                        .background(recipientID == player.id ? player.color.color : Color.white)
+                        .foregroundColor(recipientID == player.id ? .white : Theme.ink)
+                        .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.18), radius: 5, y: 3)
                     }
+                    .buttonStyle(.plain)
                 }
             }
         }
@@ -92,14 +103,18 @@ struct AmountSheet: View {
                 Button {
                     amountText = "\(value)"
                 } label: {
-                    Text("$\(value)")
-                        .font(.subheadline.weight(.bold))
+                    Text(value.moneyText)
+                        .font(.system(size: 15, weight: .heavy, design: .rounded))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 10)
                         .background(amount == value ? Theme.gold : Color.white)
                         .foregroundColor(Theme.ink)
-                        .cornerRadius(10)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .shadow(color: Color.black.opacity(0.15), radius: 4, y: 2)
                 }
+                .buttonStyle(.plain)
             }
         }
     }
@@ -119,13 +134,15 @@ struct AmountSheet: View {
                             tapKey(key)
                         } label: {
                             Text(key)
-                                .font(.title2.weight(.bold))
+                                .font(.roundedBlack(24))
                                 .frame(maxWidth: .infinity)
-                                .padding(.vertical, 16)
+                                .padding(.vertical, 15)
                                 .background(Color.white)
                                 .foregroundColor(Theme.ink)
-                                .cornerRadius(14)
+                                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                                .shadow(color: Color.black.opacity(0.15), radius: 4, y: 2)
                         }
+                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -133,18 +150,11 @@ struct AmountSheet: View {
     }
 
     private var confirmButton: some View {
-        Button {
+        BlueGlossyButton(title: confirmTitle, fontSize: 21) {
             confirm()
-        } label: {
-            Text(confirmTitle)
-                .font(.title3.weight(.black))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .background(amount > 0 ? Theme.boardGreen : Color.gray)
-                .foregroundColor(.white)
-                .cornerRadius(16)
         }
         .disabled(amount <= 0 || (action == .payPlayer && recipientID == nil))
+        .opacity(amount > 0 ? 1 : 0.5)
         .padding(.bottom, 12)
     }
 

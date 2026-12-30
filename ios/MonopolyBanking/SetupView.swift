@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 private struct DraftPlayer: Identifiable {
     var id = UUID()
@@ -6,6 +7,7 @@ private struct DraftPlayer: Identifiable {
     var color: PlayerColor
     var token: String
     var cardCode: String = ""
+    var photoData: Data? = nil
 }
 
 struct SetupView: View {
@@ -14,13 +16,16 @@ struct SetupView: View {
     @State private var drafts: [DraftPlayer] = []
     @State private var startingBalanceText: String = "1500"
     @State private var scanningDraftID: UUID?
+    @State private var photoDraftID: UUID?
+    @State private var pickingPhoto = false
+    @State private var photoItem: PhotosPickerItem?
 
     private let tokens = ["🚗", "🎩", "🐶", "🚢", "👞", "🐱"]
 
     var body: some View {
         NavigationStack {
             ZStack {
-                Theme.cream.ignoresSafeArea()
+                PatternBackground()
                 ScrollView {
                     VStack(spacing: 16) {
                         header
@@ -29,11 +34,21 @@ struct SetupView: View {
                             playerCard(draft: $draft)
                         }
                         if drafts.count < 6 {
-                            addPlayerButton
+                            WhiteGlossyButton(title: "Add Player (\(drafts.count)/6)",
+                                              systemName: "plus.circle.fill",
+                                              fontSize: 20) {
+                                addDraft()
+                            }
                         }
-                        startButton
+                        BlueGlossyButton(title: "START GAME",
+                                         systemName: "play.fill",
+                                         fontSize: 28) {
+                            startGame()
+                        }
+                        .padding(.bottom, 24)
                     }
-                    .padding(16)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 12)
                 }
             }
             .navigationBarHidden(true)
@@ -47,66 +62,115 @@ struct SetupView: View {
                 scanningDraftID = nil
             }
         }
+        .photosPicker(isPresented: $pickingPhoto, selection: $photoItem, matching: .images)
+        .onChange(of: photoItem) { _, newItem in
+            guard let newItem, let draftID = photoDraftID else { return }
+            Task {
+                let loaded = try? await newItem.loadTransferable(type: Data.self)
+                if let data = loaded ?? nil,
+                   let jpeg = PhotoHelper.downscaledJPEG(from: data) {
+                    await MainActor.run {
+                        if let index = drafts.firstIndex(where: { $0.id == draftID }) {
+                            drafts[index].photoData = jpeg
+                        }
+                    }
+                }
+            }
+        }
     }
 
     // MARK: - Pieces
 
     private var header: some View {
-        VStack(spacing: 4) {
-            Text("MONOPOLY")
-                .font(.system(size: 38, weight: .black, design: .rounded))
-                .foregroundColor(Theme.deepGreen)
-            Text("BANKING")
-                .font(.system(size: 22, weight: .heavy, design: .rounded))
-                .tracking(6)
-                .foregroundColor(Theme.boardGreen)
+        VStack(spacing: 10) {
+            BannerView(text: "MONOPOLY BANKING")
+            Text("ROLL, MOVE, SCAN")
+                .font(.roundedBlack(18))
+                .foregroundColor(.white)
+                .shadow(color: Color.black.opacity(0.3), radius: 3, y: 2)
+            Text("Tap a circle to add a photo. Scan each player's card once to link it.")
+                .font(.system(size: 15, weight: .semibold, design: .rounded))
+                .foregroundColor(.white)
+                .multilineTextAlignment(.center)
+                .shadow(color: Color.black.opacity(0.25), radius: 3, y: 2)
         }
-        .padding(.top, 12)
+        .padding(.top, 8)
     }
 
     private var startingMoneyCard: some View {
-        HStack {
+        HStack(spacing: 10) {
+            Image(systemName: "banknote.fill")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundColor(Theme.bgGreenDark)
             Text("Starting money")
-                .font(.headline)
+                .font(.system(size: 17, weight: .heavy, design: .rounded))
                 .foregroundColor(Theme.ink)
             Spacer()
-            Text("$")
-                .font(.title3.bold())
-                .foregroundColor(Theme.ink)
+            Text("M")
+                .font(.roundedBlack(20))
+                .foregroundColor(Theme.bgGreenDark)
             TextField("1500", text: $startingBalanceText)
                 .keyboardType(.numberPad)
                 .multilineTextAlignment(.trailing)
-                .font(.title3.bold())
-                .frame(width: 110)
+                .font(.roundedBlack(20))
+                .foregroundColor(Theme.ink)
+                .frame(width: 90)
                 .padding(8)
-                .background(Color.white)
-                .cornerRadius(10)
+                .background(Color(red: 0.94, green: 0.96, blue: 0.94))
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         }
         .padding(16)
-        .background(Color.white.opacity(0.7))
-        .cornerRadius(16)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .shadow(color: Color.black.opacity(0.20), radius: 6, y: 3)
     }
 
     private func playerCard(draft: Binding<DraftPlayer>) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 12) {
-                Menu {
-                    ForEach(tokens, id: \.self) { token in
-                        Button(token) { draft.wrappedValue.token = token }
-                    }
+                Button {
+                    photoDraftID = draft.wrappedValue.id
+                    pickingPhoto = true
                 } label: {
-                    Text(draft.wrappedValue.token)
-                        .font(.system(size: 34))
-                        .frame(width: 56, height: 56)
-                        .background(draft.wrappedValue.color.color.opacity(0.18))
-                        .cornerRadius(14)
+                    PlayerAvatar(photoData: draft.wrappedValue.photoData,
+                                 token: draft.wrappedValue.token,
+                                 color: draft.wrappedValue.color,
+                                 size: 76,
+                                 ringWidth: 5)
+                        .overlay(alignment: .bottomTrailing) {
+                            CircleIconLabel(systemName: "camera.fill", size: 30)
+                                .offset(x: 2, y: 2)
+                        }
                 }
+                .buttonStyle(.plain)
 
-                TextField("Player name", text: draft.name)
-                    .font(.title3.bold())
-                    .padding(10)
-                    .background(Color.white)
-                    .cornerRadius(10)
+                VStack(alignment: .leading, spacing: 10) {
+                    TextField("Player name", text: draft.name)
+                        .font(.system(size: 19, weight: .heavy, design: .rounded))
+                        .foregroundColor(Theme.ink)
+                        .padding(10)
+                        .background(Color(red: 0.94, green: 0.96, blue: 0.94))
+                        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+                    HStack(spacing: 8) {
+                        ForEach(PlayerColor.allCases) { color in
+                            Button {
+                                draft.wrappedValue.color = color
+                            } label: {
+                                Circle()
+                                    .fill(color.color)
+                                    .frame(width: 30, height: 30)
+                                    .overlay(
+                                        Circle().stroke(
+                                            draft.wrappedValue.color == color ? Theme.ink : Color.clear,
+                                            lineWidth: 3
+                                        )
+                                    )
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
 
                 if drafts.count > 2 {
                     Button {
@@ -116,86 +180,62 @@ struct SetupView: View {
                             .font(.title2)
                             .foregroundColor(.red)
                     }
+                    .buttonStyle(.plain)
                 }
             }
 
             HStack(spacing: 10) {
-                ForEach(PlayerColor.allCases) { color in
-                    Button {
-                        draft.wrappedValue.color = color
-                    } label: {
-                        Circle()
-                            .fill(color.color)
-                            .frame(width: 34, height: 34)
-                            .overlay(
-                                Circle().stroke(
-                                    draft.wrappedValue.color == color ? Theme.ink : Color.clear,
-                                    lineWidth: 3
-                                )
-                            )
+                Menu {
+                    ForEach(tokens, id: \.self) { token in
+                        Button(token) { draft.wrappedValue.token = token }
                     }
+                } label: {
+                    Text(draft.wrappedValue.token)
+                        .font(.system(size: 26))
+                        .frame(width: 52, height: 48)
+                        .background(draft.wrappedValue.color.color.opacity(0.18))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
-                Spacer()
-            }
 
-            HStack(spacing: 10) {
                 Image(systemName: "creditcard.fill")
                     .foregroundColor(draft.wrappedValue.color.color)
                 TextField("Card code", text: draft.cardCode)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.characters)
+                    .font(.system(size: 16, weight: .semibold, design: .rounded))
+                    .foregroundColor(Theme.ink)
                     .padding(10)
-                    .background(Color.white)
-                    .cornerRadius(10)
+                    .background(Color(red: 0.94, green: 0.96, blue: 0.94))
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
                 Button {
                     scanningDraftID = draft.wrappedValue.id
                 } label: {
                     Label("Scan", systemImage: "barcode.viewfinder")
-                        .font(.headline)
+                        .font(.system(size: 16, weight: .heavy, design: .rounded))
                         .padding(.horizontal, 14)
-                        .padding(.vertical, 10)
-                        .background(Theme.boardGreen)
+                        .padding(.vertical, 12)
+                        .background(
+                            LinearGradient(
+                                colors: [Theme.buttonBlueLight, Theme.buttonBlueDark],
+                                startPoint: .top,
+                                endPoint: .bottom
+                            )
+                        )
                         .foregroundColor(.white)
-                        .cornerRadius(10)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
+                .buttonStyle(.plain)
             }
         }
         .padding(16)
-        .background(Color.white.opacity(0.7))
-        .cornerRadius(16)
+        .background(Color.white)
+        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .stroke(draft.wrappedValue.color.color, lineWidth: 3)
         )
-    }
-
-    private var addPlayerButton: some View {
-        Button {
-            addDraft()
-        } label: {
-            Label("Add Player (\(drafts.count)/6)", systemImage: "plus.circle.fill")
-                .font(.headline)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 16)
-                .background(Color.white)
-                .foregroundColor(Theme.boardGreen)
-                .cornerRadius(16)
-        }
-    }
-
-    private var startButton: some View {
-        Button {
-            startGame()
-        } label: {
-            Text("START GAME")
-                .font(.title2.weight(.black))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 18)
-                .background(Theme.boardGreen)
-                .foregroundColor(.white)
-                .cornerRadius(16)
-        }
-        .padding(.bottom, 24)
+        .shadow(color: Color.black.opacity(0.20), radius: 6, y: 3)
     }
 
     // MARK: - Logic
@@ -218,7 +258,8 @@ struct SetupView: View {
             ]
         } else {
             drafts = store.players.map {
-                DraftPlayer(name: $0.name, color: $0.color, token: $0.token, cardCode: $0.cardCode)
+                DraftPlayer(name: $0.name, color: $0.color, token: $0.token,
+                            cardCode: $0.cardCode, photoData: $0.photoData)
             }
             startingBalanceText = "\(store.state.startingBalance)"
         }
@@ -243,7 +284,8 @@ struct SetupView: View {
                 balance: starting,
                 cardCode: draft.cardCode.trimmingCharacters(in: .whitespaces).isEmpty
                     ? "\(draft.color.displayName.uppercased())-CARD"
-                    : draft.cardCode.trimmingCharacters(in: .whitespaces)
+                    : draft.cardCode.trimmingCharacters(in: .whitespaces),
+                photoData: draft.photoData
             )
         }
         store.startGame(players: players, startingBalance: starting)
