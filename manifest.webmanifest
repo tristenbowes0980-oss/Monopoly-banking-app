@@ -1,0 +1,19 @@
+{
+  "background_color": "#faf6e0",
+  "description": "Fast Monopoly banker for 2 to 6 players. No rules pop-ups, no Start button, no re-scanning your card.",
+  "display": "standalone",
+  "icons": [
+    {
+      "purpose": "any",
+      "sizes": "any",
+      "src": "icon.svg",
+      "type": "image/svg+xml"
+    }
+  ],
+  "name": "Monopoly Banking",
+  "orientation": "portrait",
+  "scope": ".",
+  "short_name": "Monopoly Banking",
+  "start_url": ".",
+  "theme_color": "#0a6b3c"
+}
