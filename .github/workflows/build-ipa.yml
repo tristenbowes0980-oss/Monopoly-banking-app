@@ -7,6 +7,9 @@ on:
       - "ios/**"
       - ".github/workflows/build-ipa.yml"
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: macos-latest
@@ -41,3 +44,9 @@ jobs:
         with:
           name: MonopolyBanking-IPA
           path: MonopolyBanking.ipa
+
+      - name: Publish IPA download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create latest-ipa MonopolyBanking.ipa --title "Monopoly Banking IPA" --notes "Download MonopolyBanking.ipa below, then install it with AltStore." --latest || gh release upload latest-ipa MonopolyBanking.ipa --clobber
