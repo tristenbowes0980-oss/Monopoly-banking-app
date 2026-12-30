@@ -20,7 +20,14 @@ struct SetupView: View {
     @State private var pickingPhoto = false
     @State private var photoItem: PhotosPickerItem?
 
-    private let tokens = ["🚗", "🎩", "🐶", "🚢", "👞", "🐱"]
+    /// Token choices in the official app's lineup. Players
+    /// saved with an older token (🎩, 👞) keep it — see
+    /// tokenChoices(for:) — until they pick a new one.
+    private let tokens = ["🐱", "🚗", "🐧", "🐶", "🚢", "🦖"]
+
+    private func tokenChoices(for current: String) -> [String] {
+        tokens.contains(current) ? tokens : [current] + tokens
+    }
 
     var body: some View {
         NavigationStack {
@@ -57,7 +64,12 @@ struct SetupView: View {
         .sheet(item: scanningBinding) { wrapper in
             CardScannerView { code in
                 if let index = drafts.firstIndex(where: { $0.id == wrapper.id }) {
-                    drafts[index].cardCode = code
+                    // Re-scanning a card already linked to a draft
+                    // (this one or another) resolves to that first
+                    // code instead of storing a near-duplicate.
+                    drafts[index].cardCode = MarkerCode.bestMatch(
+                        for: code,
+                        among: drafts.map(\.cardCode))
                 }
                 scanningDraftID = nil
             }
@@ -186,7 +198,8 @@ struct SetupView: View {
 
             HStack(spacing: 10) {
                 Menu {
-                    ForEach(tokens, id: \.self) { token in
+                    ForEach(tokenChoices(for: draft.wrappedValue.token),
+                            id: \.self) { token in
                         Button(token) { draft.wrappedValue.token = token }
                     }
                 } label: {
@@ -226,6 +239,12 @@ struct SetupView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
                 .buttonStyle(.plain)
+            }
+
+            if draft.wrappedValue.cardCode.hasPrefix(MarkerCode.prefix) {
+                Label("Card linked", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 15, weight: .heavy, design: .rounded))
+                    .foregroundColor(Theme.bgGreenDark)
             }
         }
         .padding(16)

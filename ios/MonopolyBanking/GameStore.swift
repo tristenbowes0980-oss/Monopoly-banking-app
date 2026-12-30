@@ -1,5 +1,89 @@
 import Foundation
 
+/// A scanned card marker: "MARKER:" plus 81 bits (9x9 grid,
+/// row-major, 1 = white cell) fingerprinted from the black square
+/// printed on each card. The same physical card never reads back
+/// bit-for-bit identical — alignment and lighting flip a few
+/// cells, and the card may be held rotated — so matching is
+/// fuzzy: a scan resolves to a known code when it is close
+/// (small Hamming distance, any quarter-turn) and clearly closer
+/// to that code than to any other known card.
+enum MarkerCode {
+    static let prefix = "MARKER:"
+    static let gridSize = 9
+    /// Most flipped cells (of 81; the 32 border cells are always
+    /// black, so this is really of the 49 inner cells) a re-scan
+    /// may differ by and still count as the same card.
+    static let maxMatchDistance = 9
+    /// The best match must beat the runner-up by at least this
+    /// much, or the scan is treated as a new, unknown card.
+    static let minMatchMargin = 3
+
+    static func bits(from code: String) -> [Bool]? {
+        guard code.hasPrefix(prefix) else { return nil }
+        let digits = code.dropFirst(prefix.count)
+        guard digits.count == gridSize * gridSize,
+              digits.allSatisfy({ $0 == "0" || $0 == "1" }) else { return nil }
+        return digits.map { $0 == "1" }
+    }
+
+    /// One clockwise quarter-turn of the grid.
+    static func rotated(_ bits: [Bool]) -> [Bool] {
+        var turned = [Bool](repeating: false, count: bits.count)
+        for row in 0..<gridSize {
+            for col in 0..<gridSize {
+                turned[row * gridSize + col] =
+                    bits[(gridSize - 1 - col) * gridSize + row]
+            }
+        }
+        return turned
+    }
+
+    static func distance(_ a: [Bool], _ b: [Bool]) -> Int {
+        var count = 0
+        for index in 0..<min(a.count, b.count) where a[index] != b[index] {
+            count += 1
+        }
+        return count
+    }
+
+    /// Smallest distance over the four rotations, so a card held
+    /// sideways or upside down still matches its first scan.
+    static func matchDistance(scanned: [Bool], known: [Bool]) -> Int {
+        var best = distance(scanned, known)
+        var turned = known
+        for _ in 0..<3 {
+            turned = rotated(turned)
+            best = min(best, distance(scanned, turned))
+        }
+        return best
+    }
+
+    /// Resolves a fresh scan to a known code when it is close
+    /// enough to one (and unambiguously so); otherwise returns
+    /// the scan unchanged, meaning "new card, link it now".
+    /// Non-marker codes (typed codes, QR/barcode) pass through.
+    static func bestMatch(for code: String, among knownCodes: [String]) -> String {
+        guard let scanned = bits(from: code) else { return code }
+        var scored: [(code: String, distance: Int)] = []
+        for known in Set(knownCodes) {
+            guard let knownBits = bits(from: known) else { continue }
+            scored.append((code: known,
+                           distance: matchDistance(scanned: scanned,
+                                                   known: knownBits)))
+        }
+        scored.sort { $0.distance < $1.distance }
+        guard let best = scored.first, best.distance <= maxMatchDistance
+        else { return code }
+        if best.distance == 0 { return best.code }
+        if let runnerUp = scored.dropFirst().first,
+           runnerUp.distance - best.distance < minMatchMargin {
+            return code
+        }
+        return best.code
+    }
+}
+
 /// Holds the whole game and saves it to a JSON file in Documents,
 /// so closing the app never loses players, balances, or whose turn it is.
 final class GameStore: ObservableObject {
@@ -13,7 +97,13 @@ final class GameStore: ObservableObject {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         saveURL = documents.appendingPathComponent("monopoly-banking-game.json")
         if let data = try? Data(contentsOf: saveURL),
-           let decoded = try? JSONDecoder().decode(GameState.self, from: data) {
+           var decoded = try? JSONDecoder().decode(GameState.self, from: data) {
+            // Pre-known cards stay known even in older saved games;
+            // links Tristen made himself are never overwritten.
+            for (code, name) in PropertyCatalog.seededPatterns
+            where decoded.propertyNames[code] == nil {
+                decoded.propertyNames[code] = name
+            }
             state = decoded
         } else {
             state = GameState()
@@ -44,6 +134,39 @@ final class GameStore: ObservableObject {
             .sorted { $0.name < $1.name }
     }
 
+    /// Players richest first (ties: most properties, then
+    /// setup order) for the leaderboard and winner screens.
+    var leaderboard: [Player] {
+        state.players.enumerated()
+            .sorted { lhs, rhs in
+                if lhs.element.balance != rhs.element.balance {
+                    return lhs.element.balance > rhs.element.balance
+                }
+                let lhsHouses = propertyCount(for: lhs.element.id)
+                let rhsHouses = propertyCount(for: rhs.element.id)
+                if lhsHouses != rhsHouses { return lhsHouses > rhsHouses }
+                return lhs.offset < rhs.offset
+            }
+            .map(\.element)
+    }
+
+    /// The richest player — the winner when the game ends.
+    var winner: Player? { leaderboard.first }
+
+    /// How many of the 22 catalog properties are owned by
+    /// somebody. Typed-in names outside the catalog don't count.
+    var catalogOwnedCount: Int {
+        let catalogNames = Set(PropertyCatalog.entries.map(\.name))
+        return state.propertyOwners.keys.filter { code in
+            guard let name = state.propertyNames[code] else { return false }
+            return catalogNames.contains(name)
+        }.count
+    }
+
+    var allCatalogPropertiesOwned: Bool {
+        catalogOwnedCount >= PropertyCatalog.entries.count
+    }
+
     /// Sets (or clears) a player's photo.
     func setPhoto(playerID: UUID, photoData: Data?) {
         var next = state
@@ -65,7 +188,9 @@ final class GameStore: ObservableObject {
         fresh.currentPlayerIndex = 0
         fresh.transactions = []
         fresh.propertyOwners = [:]
-        fresh.propertyNames = [:]
+        // Linked card patterns survive into the new game: a card
+        // linked once stays recognized. Only ownership resets.
+        fresh.propertyNames = state.propertyNames
         fresh.isSetupComplete = true
         state = fresh
     }
@@ -77,10 +202,30 @@ final class GameStore: ObservableObject {
         next.currentPlayerIndex = 0
         next.transactions = []
         next.propertyOwners = [:]
-        next.propertyNames = [:]
         next.players = next.players.map { player in
             var copy = player
             copy.balance = next.startingBalance
+            return copy
+        }
+        state = next
+    }
+
+    /// Settings > Reset: ends the game and restarts fresh, AND
+    /// deletes every player's picture, so at setup each player
+    /// has to put a picture on again. Balances, property
+    /// ownership, and history are cleared. Linked property-card
+    /// patterns are kept (they are card links, not pictures), so
+    /// cards linked once stay recognized in the next game.
+    func resetGame() {
+        var next = state
+        next.isSetupComplete = false
+        next.currentPlayerIndex = 0
+        next.transactions = []
+        next.propertyOwners = [:]
+        next.players = next.players.map { player in
+            var copy = player
+            copy.balance = next.startingBalance
+            copy.photoData = nil
             return copy
         }
         state = next
@@ -128,18 +273,32 @@ final class GameStore: ObservableObject {
               ])
     }
 
-    // MARK: - Property cards (QR scan)
+    // MARK: - Property cards (marker scan)
+
+    /// Maps a fresh scan to the code it was first linked under:
+    /// a marker scan close to a known property or player card
+    /// resolves to that known code, so ownership, rent, and
+    /// player-card checks recognize the same physical card on
+    /// later scans. Unknown scans come back unchanged.
+    func resolveScannedCode(_ code: String) -> String {
+        let known = Array(state.propertyOwners.keys)
+            + Array(state.propertyNames.keys)
+            + state.players.map(\.cardCode)
+        return MarkerCode.bestMatch(for: code, among: known)
+    }
 
     func owner(ofProperty code: String) -> Player? {
-        guard let id = state.propertyOwners[code] else { return nil }
+        guard let id = state.propertyOwners[resolveScannedCode(code)]
+        else { return nil }
         return state.players.first(where: { $0.id == id })
     }
 
     func propertyName(for code: String) -> String? {
-        state.propertyNames[code]
+        state.propertyNames[resolveScannedCode(code)]
     }
 
-    func buyProperty(code: String, name: String, price: Int) {
+    func buyProperty(code scannedCode: String, name: String, price: Int) {
+        let code = resolveScannedCode(scannedCode)
         guard let player = currentPlayer, price > 0,
               state.propertyOwners[code] == nil else { return }
         var next = state
@@ -151,7 +310,25 @@ final class GameStore: ObservableObject {
               changes: [BalanceChange(playerID: player.id, delta: -price)])
     }
 
-    func payRent(code: String, amount: Int) {
+    /// Auction win: the highest bidder (not always the current
+    /// player) pays the bank and takes the property.
+    func auctionProperty(code scannedCode: String, name: String,
+                         winnerID: UUID, amount: Int) {
+        let code = resolveScannedCode(scannedCode)
+        guard amount > 0, state.propertyOwners[code] == nil,
+              let winner = state.players.first(where: { $0.id == winnerID })
+        else { return }
+        var next = state
+        next.propertyOwners[code] = winner.id
+        if !name.isEmpty { next.propertyNames[code] = name }
+        state = next
+        let label = name.isEmpty ? "a property" : name
+        apply(summary: "\(winner.name) won \(label) at auction for \(amount.moneyText)",
+              changes: [BalanceChange(playerID: winner.id, delta: -amount)])
+    }
+
+    func payRent(code scannedCode: String, amount: Int) {
+        let code = resolveScannedCode(scannedCode)
         guard let payer = currentPlayer, amount > 0,
               let owner = owner(ofProperty: code), owner.id != payer.id else { return }
         let label = propertyName(for: code) ?? "rent"
@@ -164,7 +341,7 @@ final class GameStore: ObservableObject {
 
     func releaseProperty(code: String) {
         var next = state
-        next.propertyOwners.removeValue(forKey: code)
+        next.propertyOwners.removeValue(forKey: resolveScannedCode(code))
         state = next
     }
 
@@ -196,6 +373,15 @@ final class GameStore: ObservableObject {
                   BalanceChange(playerID: recipient.id, delta: -amount),
                   BalanceChange(playerID: player.id, delta: amount)
               ])
+    }
+
+    /// Mini-game reward for the current player (jail escape,
+    /// free parking, railroad ride). Recorded in history and
+    /// undoable like any other money move.
+    func collectBonus(amount: Int, summary: String) {
+        guard let player = currentPlayer, amount > 0 else { return }
+        apply(summary: "\(player.name) \(summary) +\(amount.moneyText)",
+              changes: [BalanceChange(playerID: player.id, delta: amount)])
     }
 
     func passGO() {

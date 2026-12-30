@@ -1,10 +1,10 @@
 "use strict";
-const CACHE = "monopoly-banking-v1";
+const CACHE = "monopoly-banking-v3";
 const ASSETS = [
   "./",
   "./index.html",
   "./manifest.webmanifest",
-  "./icon.svg",
+  "./icon.svg"
 ];
 
 self.addEventListener("install", (event) => {
