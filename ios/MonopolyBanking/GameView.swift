@@ -28,6 +28,8 @@ struct GameView: View {
 
     @State private var activeAction: MoneyAction?
     @State private var showingHistory = false
+    @State private var scanningProperty = false
+    @State private var scannedPropertyCode: String?
     @State private var confirmingNewGame = false
 
     var body: some View {
@@ -41,6 +43,7 @@ struct GameView: View {
                         }
                         balances
                         actionGrid
+                        scanPropertyButton
                         passGOButton
                         endTurnButton
                         bottomRow
@@ -52,6 +55,18 @@ struct GameView: View {
         }
         .sheet(item: $activeAction) { action in
             AmountSheet(action: action)
+                .environmentObject(store)
+        }
+        .sheet(isPresented: $scanningProperty) {
+            CardScannerView { code in
+                scannedPropertyCode = code
+            }
+        }
+        .sheet(item: Binding(
+            get: { scannedPropertyCode.map { ScannedCode(code: $0) } },
+            set: { scannedPropertyCode = $0?.code }
+        )) { scanned in
+            PropertySheet(code: scanned.code)
                 .environmentObject(store)
         }
         .sheet(isPresented: $showingHistory) {
@@ -129,6 +144,21 @@ struct GameView: View {
         }
     }
 
+    private var scanPropertyButton: some View {
+        Button {
+            scanningProperty = true
+        } label: {
+            Label("Scan Property Card", systemImage: "qrcode.viewfinder")
+                .font(.title3.weight(.heavy))
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 16)
+                .background(Color.white)
+                .foregroundColor(Theme.deepGreen)
+                .cornerRadius(16)
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.boardGreen, lineWidth: 3))
+        }
+    }
+
     private var passGOButton: some View {
         Button {
             store.passGO()
@@ -198,5 +228,126 @@ struct GameView: View {
             }
         }
         .padding(.bottom, 24)
+    }
+}
+
+
+private struct ScannedCode: Identifiable {
+    let code: String
+    var id: String { code }
+}
+
+/// Shown after scanning a property card's QR code.
+/// Unowned: buy it. Owned by someone else: pay rent. Yours: just says so.
+struct PropertySheet: View {
+    @EnvironmentObject private var store: GameStore
+    @Environment(\.dismiss) private var dismiss
+    let code: String
+
+    @State private var name = ""
+    @State private var amountText = ""
+
+    private var amount: Int { Int(amountText) ?? 0 }
+
+    var body: some View {
+        NavigationStack {
+            ZStack {
+                Theme.cream.ignoresSafeArea()
+                VStack(spacing: 16) {
+                    if let owner = store.owner(ofProperty: code) {
+                        ownedView(owner: owner)
+                    } else if store.players.contains(where: { $0.cardCode == code }) {
+                        Text("That's a player card, not a property.")
+                            .font(.headline)
+                            .multilineTextAlignment(.center)
+                    } else {
+                        buyView
+                    }
+                    Spacer()
+                }
+                .padding(20)
+            }
+            .navigationTitle(store.propertyName(for: code) ?? "Property Card")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private var buyView: some View {
+        VStack(spacing: 16) {
+            Text("Nobody owns this yet.")
+                .font(.headline)
+            TextField("Property name (like Boardwalk)", text: $name)
+                .textFieldStyle(.roundedBorder)
+            TextField("Price", text: $amountText)
+                .keyboardType(.numberPad)
+                .textFieldStyle(.roundedBorder)
+            quickAmounts
+            Button {
+                store.buyProperty(code: code, name: name, price: amount)
+                dismiss()
+            } label: {
+                Text("Buy for \(amount.moneyText)")
+                    .font(.title3.weight(.heavy))
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 16)
+                    .background(amount > 0 ? Theme.boardGreen : Color.gray)
+                    .foregroundColor(.white)
+                    .cornerRadius(16)
+            }
+            .disabled(amount <= 0)
+        }
+    }
+
+    private func ownedView(owner: Player) -> some View {
+        VStack(spacing: 16) {
+            Text("\(owner.token) \(owner.name) owns this.")
+                .font(.title3.weight(.heavy))
+            if owner.id == store.currentPlayer?.id {
+                Text("It's yours. Nothing to pay.")
+                    .foregroundColor(.secondary)
+            } else {
+                TextField("Rent amount", text: $amountText)
+                    .keyboardType(.numberPad)
+                    .textFieldStyle(.roundedBorder)
+                quickAmounts
+                Button {
+                    store.payRent(code: code, amount: amount)
+                    dismiss()
+                } label: {
+                    Text("Pay \(owner.name) \(amount.moneyText) rent")
+                        .font(.title3.weight(.heavy))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 16)
+                        .background(amount > 0 ? Theme.boardGreen : Color.gray)
+                        .foregroundColor(.white)
+                        .cornerRadius(16)
+                }
+                .disabled(amount <= 0)
+            }
+            Button("Give back to bank", role: .destructive) {
+                store.releaseProperty(code: code)
+                dismiss()
+            }
+        }
+    }
+
+    private var quickAmounts: some View {
+        HStack(spacing: 8) {
+            ForEach([50, 100, 200, 300, 400], id: \.self) { value in
+                Button(value.moneyText) { amountText = "\(value)" }
+                    .font(.headline)
+                    .padding(.vertical, 10)
+                    .frame(maxWidth: .infinity)
+                    .background(Color.white)
+                    .foregroundColor(Theme.deepGreen)
+                    .cornerRadius(12)
+            }
+        }
     }
 }

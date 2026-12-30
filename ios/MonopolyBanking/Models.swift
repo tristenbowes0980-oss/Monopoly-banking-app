@@ -56,6 +56,10 @@ struct GameState: Codable {
     var transactions: [GameTransaction] = []
     var startingBalance: Int = 1500
     var isSetupComplete: Bool = false
+    /// Property card QR code -> owning player. Empty = bank owns it.
+    var propertyOwners: [String: UUID] = [:]
+    /// Property card QR code -> name typed when it was bought.
+    var propertyNames: [String: String] = [:]
 }
 
 // MARK: - Theme (original styling)

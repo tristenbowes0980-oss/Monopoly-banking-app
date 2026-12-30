@@ -43,6 +43,8 @@ final class GameStore: ObservableObject {
         fresh.startingBalance = startingBalance
         fresh.currentPlayerIndex = 0
         fresh.transactions = []
+        fresh.propertyOwners = [:]
+        fresh.propertyNames = [:]
         fresh.isSetupComplete = true
         state = fresh
     }
@@ -53,6 +55,8 @@ final class GameStore: ObservableObject {
         next.isSetupComplete = false
         next.currentPlayerIndex = 0
         next.transactions = []
+        next.propertyOwners = [:]
+        next.propertyNames = [:]
         next.players = next.players.map { player in
             var copy = player
             copy.balance = next.startingBalance
@@ -101,6 +105,46 @@ final class GameStore: ObservableObject {
                   BalanceChange(playerID: payer.id, delta: -amount),
                   BalanceChange(playerID: recipient.id, delta: amount)
               ])
+    }
+
+    // MARK: - Property cards (QR scan)
+
+    func owner(ofProperty code: String) -> Player? {
+        guard let id = state.propertyOwners[code] else { return nil }
+        return state.players.first(where: { $0.id == id })
+    }
+
+    func propertyName(for code: String) -> String? {
+        state.propertyNames[code]
+    }
+
+    func buyProperty(code: String, name: String, price: Int) {
+        guard let player = currentPlayer, price > 0,
+              state.propertyOwners[code] == nil else { return }
+        var next = state
+        next.propertyOwners[code] = player.id
+        if !name.isEmpty { next.propertyNames[code] = name }
+        state = next
+        let label = name.isEmpty ? "a property" : name
+        apply(summary: "\(player.name) bought \(label) for \(price.moneyText)",
+              changes: [BalanceChange(playerID: player.id, delta: -price)])
+    }
+
+    func payRent(code: String, amount: Int) {
+        guard let payer = currentPlayer, amount > 0,
+              let owner = owner(ofProperty: code), owner.id != payer.id else { return }
+        let label = propertyName(for: code) ?? "rent"
+        apply(summary: "\(payer.name) paid \(owner.name) \(amount.moneyText) rent (\(label))",
+              changes: [
+                  BalanceChange(playerID: payer.id, delta: -amount),
+                  BalanceChange(playerID: owner.id, delta: amount)
+              ])
+    }
+
+    func releaseProperty(code: String) {
+        var next = state
+        next.propertyOwners.removeValue(forKey: code)
+        state = next
     }
 
     func passGO() {
