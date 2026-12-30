@@ -18,11 +18,19 @@ import Vision
 struct CardScannerView: View {
     var player: Player? = nil
     var propertyCount: Int = 0
+    /// Manual fallback: pick the property from the list instead.
+    /// Declared before onFound so setup's trailing closure still
+    /// binds to onFound.
+    var onPickProperty: (() -> Void)? = nil
     var onFound: (String) -> Void
 
     @Environment(\.dismiss) private var dismiss
     @State private var cameraDenied = false
     @State private var showingHelp = false
+    @State private var statusText = "No code found — point at the black square on the card."
+    /// Candidate marker box, normalized (top-left origin) in the
+    /// camera buffer, drawn green so he can aim.
+    @State private var candidateBox: CGRect? = nil
 
     var body: some View {
         ZStack {
@@ -37,11 +45,16 @@ struct CardScannerView: View {
                         onFound(code)
                         dismiss()
                     },
-                    onDenied: { cameraDenied = true }
+                    onDenied: { cameraDenied = true },
+                    onFeedback: { text, box in
+                        statusText = text
+                        candidateBox = box
+                    }
                 )
                 .ignoresSafeArea()
 
                 scanFrame
+                candidateOverlay
             }
 
             VStack(spacing: 14) {
@@ -51,6 +64,21 @@ struct CardScannerView: View {
                     BalancePill(player: player, propertyCount: propertyCount)
                 }
                 Spacer()
+                Text(statusText)
+                    .font(.system(size: 18, weight: .heavy, design: .rounded))
+                    .foregroundColor(.white)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                if let onPickProperty {
+                    BlueGlossyButton(title: "👆 PICK PROPERTY", fontSize: 22) {
+                        onPickProperty()
+                        dismiss()
+                    }
+                    .frame(maxWidth: 300)
+                }
                 WhiteGlossyButton(title: "HELP",
                                   systemName: "questionmark.circle.fill",
                                   fontSize: 22) {
@@ -94,6 +122,29 @@ struct CardScannerView: View {
             .offset(y: 30)
     }
 
+    /// Green box around the marker the scanner thinks it sees.
+    /// Buffer is 720x1280 portrait; preview fills the screen, so
+    /// map with the same aspect-fill math.
+    private var candidateOverlay: some View {
+        GeometryReader { geo in
+            if let box = candidateBox {
+                let bufferAspect: CGFloat = 720.0 / 1280.0
+                let scale = max(geo.size.width / bufferAspect, geo.size.height)
+                let drawnW = bufferAspect * scale
+                let offX = (geo.size.width - drawnW) / 2
+                let offY = (geo.size.height - scale) / 2
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .stroke(Color.green, lineWidth: 5)
+                    .frame(width: box.width * drawnW, height: box.height * scale)
+                    .position(x: offX + box.midX * drawnW,
+                              y: offY + box.midY * scale)
+                    .shadow(color: Color.green.opacity(0.8), radius: 8)
+            }
+        }
+        .ignoresSafeArea()
+        .allowsHitTesting(false)
+    }
+
     private var deniedCard: some View {
         VStack(spacing: 14) {
             Image(systemName: "camera.fill")
@@ -118,11 +169,13 @@ struct CardScannerView: View {
 private struct ScannerRepresentable: UIViewControllerRepresentable {
     var onFound: (String) -> Void
     var onDenied: () -> Void
+    var onFeedback: (String, CGRect?) -> Void
 
     func makeUIViewController(context: Context) -> ScannerViewController {
         let controller = ScannerViewController()
         controller.onFound = onFound
         controller.onDenied = onDenied
+        controller.onFeedback = onFeedback
         return controller
     }
 
@@ -134,6 +187,13 @@ private final class ScannerViewController: UIViewController,
     AVCaptureVideoDataOutputSampleBufferDelegate {
     var onFound: ((String) -> Void)?
     var onDenied: (() -> Void)?
+    var onFeedback: ((String, CGRect?) -> Void)?
+
+    private func feedback(_ text: String, box: CGRect? = nil) {
+        DispatchQueue.main.async { [weak self] in
+            self?.onFeedback?(text, box)
+        }
+    }
 
     private let session = AVCaptureSession()
     private var previewLayer: AVCaptureVideoPreviewLayer?
@@ -288,20 +348,24 @@ private final class ScannerViewController: UIViewController,
         guard now.timeIntervalSince(lastProcessedAt) >= 0.12 else { return }
         lastProcessedAt = now
 
-        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer),
-              let bits = MarkerScanner.readMarkerBits(in: pixelBuffer) else {
+        guard let pixelBuffer = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        let read = MarkerScanner.readMarker(in: pixelBuffer)
+        guard let bits = read.bits else {
+            // A missed frame (glare blink, hand shake) must not
+            // wipe steady progress — only a long miss streak does.
             missStreak += 1
-            if missStreak > 2 {
+            if missStreak > 6 {
                 stableFrames = 0
                 stableBits = []
                 stableVotes = []
             }
+            feedback(read.hint, box: read.box)
             return
         }
         missStreak = 0
 
         if stableFrames > 0, stableBits.count == bits.count,
-           MarkerScanner.hammingDistance(bits, stableBits) <= 4 {
+           MarkerScanner.hammingDistance(bits, stableBits) <= 8 {
             stableFrames += 1
             for index in bits.indices where bits[index] {
                 stableVotes[index] += 1
@@ -314,7 +378,8 @@ private final class ScannerViewController: UIViewController,
             stableVotes = bits.map { $0 ? 1 : 0 }
         }
 
-        guard stableFrames >= 5 else { return }
+        feedback("✅ I see it — hold steady… \(min(stableFrames, 4))/4", box: read.box)
+        guard stableFrames >= 4 else { return }
         let bitString = stableBits.map { $0 ? "1" : "0" }.joined()
         report(code: MarkerCode.prefix + bitString)
     }
@@ -351,28 +416,37 @@ private enum MarkerScanner {
         return distance + abs(a.count - b.count)
     }
 
-    /// Returns 81 bits (row-major, true = white cell), or nil if
-    /// no rectangle in the frame looks like the marker.
-    static func readMarkerBits(in pixelBuffer: CVPixelBuffer) -> [Bool]? {
+    struct Read {
+        var bits: [Bool]? = nil
+        var hint: String = "No code found — point at the black square on the card."
+        var box: CGRect? = nil
+    }
+
+    /// Reads the marker if present; otherwise says why not, so
+    /// the UI can tell him how to aim. Box is normalized,
+    /// top-left origin.
+    static func readMarker(in pixelBuffer: CVPixelBuffer) -> Read {
         let request = VNDetectRectanglesRequest()
         request.maximumObservations = 10
-        request.minimumSize = 0.18
+        request.minimumSize = 0.10
+        request.minimumAspectRatio = 0.55
+        request.maximumAspectRatio = 1.85
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer,
                                             orientation: .up,
                                             options: [:])
         guard (try? handler.perform([request])) != nil,
               let observations = request.results as? [VNRectangleObservation],
-              !observations.isEmpty else { return nil }
+              !observations.isEmpty else { return Read() }
 
         CVPixelBufferLockBaseAddress(pixelBuffer, .readOnly)
         defer { CVPixelBufferUnlockBaseAddress(pixelBuffer, .readOnly) }
         guard CVPixelBufferGetPlaneCount(pixelBuffer) >= 1,
               let baseAddress = CVPixelBufferGetBaseAddressOfPlane(pixelBuffer, 0)
-        else { return nil }
+        else { return Read() }
         let width = CVPixelBufferGetWidthOfPlane(pixelBuffer, 0)
         let height = CVPixelBufferGetHeightOfPlane(pixelBuffer, 0)
         let stride = CVPixelBufferGetBytesPerRowOfPlane(pixelBuffer, 0)
-        guard width > 0, height > 0, stride >= width else { return nil }
+        guard width > 0, height > 0, stride >= width else { return Read() }
         let pixels = baseAddress.assumingMemoryBound(to: UInt8.self)
 
         func luminance(x: Int, y: Int) -> Double? {
@@ -380,7 +454,11 @@ private enum MarkerScanner {
             return Double(pixels[y * stride + x])
         }
 
-        var best: (bits: [Bool], score: Int)?
+        var best: (bits: [Bool], score: Int, box: CGRect)?
+        var sawSmall = false
+        var sawCutOff = false
+        var sawCandidate: CGRect? = nil
+        var sawGlare = false
         for observation in observations {
             // Vision points are normalized with a bottom-left
             // origin; convert to top-left pixel coordinates.
@@ -388,18 +466,55 @@ private enum MarkerScanner {
                            observation.bottomRight, observation.bottomLeft]
                 .map { CGPoint(x: $0.x * CGFloat(width),
                                y: (1 - $0.y) * CGFloat(height)) }
+            let box = normalizedBox(corners, width: width, height: height)
+            let side = min(distance(corners[0], corners[1]),
+                           distance(corners[0], corners[3]))
+            if side < CGFloat(width) * 0.13 { sawSmall = true; continue }
+            if corners.contains(where: {
+                $0.x <= 2 || $0.y <= 2
+                    || $0.x >= CGFloat(width - 2)
+                    || $0.y >= CGFloat(height - 2)
+            }) { sawCutOff = true; continue }
             guard isPlausibleSquare(corners, frameWidth: width, frameHeight: height)
             else { continue }
+            sawCandidate = box
             for scale in [1.0, 0.96, 1.04] as [CGFloat] {
                 let quad = scaled(corners, by: scale)
                 guard let read = sampleGrid(quad: quad, luminance: luminance)
                 else { continue }
+                if read.glare { sawGlare = true; continue }
                 if best == nil || read.score > best!.score {
-                    best = read
+                    best = (bits: read.bits, score: read.score, box: box)
                 }
             }
         }
-        return best?.bits
+        if let best {
+            return Read(bits: best.bits, hint: "", box: best.box)
+        }
+        if sawGlare {
+            return Read(hint: "Too much glare or too dark — tilt the card a little.",
+                        box: sawCandidate)
+        }
+        if sawCandidate != nil {
+            return Read(hint: "Almost — hold the card flat and center the code.",
+                        box: sawCandidate)
+        }
+        if sawCutOff {
+            return Read(hint: "Too close — move back a little and center the code.")
+        }
+        if sawSmall {
+            return Read(hint: "I see something small — move closer to the code.")
+        }
+        return Read()
+    }
+
+    private static func normalizedBox(_ corners: [CGPoint],
+                                      width: Int, height: Int) -> CGRect {
+        let xs = corners.map(\.x), ys = corners.map(\.y)
+        return CGRect(x: (xs.min() ?? 0) / CGFloat(width),
+                      y: (ys.min() ?? 0) / CGFloat(height),
+                      width: ((xs.max() ?? 0) - (xs.min() ?? 0)) / CGFloat(width),
+                      height: ((ys.max() ?? 0) - (ys.min() ?? 0)) / CGFloat(height))
     }
 
     /// Roughly square, big enough to sample, inside the frame.
@@ -408,11 +523,12 @@ private enum MarkerScanner {
                                           frameHeight: Int) -> Bool {
         let topWidth = distance(corners[0], corners[1])
         let sideHeight = distance(corners[0], corners[3])
-        guard topWidth >= 170, sideHeight >= 170 else { return false }
+        guard topWidth >= CGFloat(frameWidth) * 0.13,
+              sideHeight >= CGFloat(frameWidth) * 0.13 else { return false }
         guard topWidth <= CGFloat(frameWidth) * 0.98,
               sideHeight <= CGFloat(frameHeight) * 0.98 else { return false }
         let ratio = topWidth / sideHeight
-        return ratio >= 0.8 && ratio <= 1.25
+        return ratio >= 0.55 && ratio <= 1.85
     }
 
     private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
@@ -449,7 +565,7 @@ private enum MarkerScanner {
     private static func sampleGrid(
         quad: [CGPoint],
         luminance: (Int, Int) -> Double?
-    ) -> (bits: [Bool], score: Int)? {
+    ) -> (bits: [Bool], score: Int, glare: Bool)? {
         let cellSize = distance(quad[0], quad[1]) / CGFloat(grid)
         let patchStep = max(1, Int(cellSize * 0.07))
         var values: [Double] = []
@@ -484,7 +600,11 @@ private enum MarkerScanner {
         let darkLevel = sorted[sorted.count / 10]
         let brightLevel = sorted[sorted.count * 9 / 10]
         let contrast = brightLevel - darkLevel
-        guard contrast >= 100, darkLevel <= 90, brightLevel >= 170 else { return nil }
+        // Percentile levels + a lower bar: glossy-card glare and
+        // dim rooms must not reject a real marker outright.
+        guard contrast >= 55, darkLevel <= 125, brightLevel >= 115 else {
+            return (bits: [], score: -1, glare: true)
+        }
         let threshold = (darkLevel + brightLevel) / 2
         let bits = values.map { $0 > threshold }
 
@@ -507,14 +627,16 @@ private enum MarkerScanner {
             }
         }
 
-        // The real marker: black border ring (32 cells), a real
-        // mix inside, and cells that commit to black or white.
-        guard borderDark >= 31,
-              innerWhite >= 12, innerWhite <= 38,
-              ambiguous <= 4 else { return nil }
+        // The real marker: black border ring (32 cells; glare may
+        // wash out up to 3), a real mix inside, cells that mostly
+        // commit to black or white.
+        let totalWhite = bits.filter { $0 }.count
+        guard borderDark >= 29,
+              totalWhite >= 8, totalWhite <= 45,
+              ambiguous <= 10 else { return nil }
 
         let score = borderDark * 10 - ambiguous * 5
             + Int(min(contrast, 200) / 10)
-        return (bits: bits, score: score)
+        return (bits: bits, score: score, glare: false)
     }
 }

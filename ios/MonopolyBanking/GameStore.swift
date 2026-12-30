@@ -14,10 +14,10 @@ enum MarkerCode {
     /// Most flipped cells (of 81; the 32 border cells are always
     /// black, so this is really of the 49 inner cells) a re-scan
     /// may differ by and still count as the same card.
-    static let maxMatchDistance = 7
+    static let maxMatchDistance = 10
     /// The best match must beat the runner-up by at least this
     /// much, or the scan is treated as a new, unknown card.
-    static let minMatchMargin = 6
+    static let minMatchMargin = 4
 
     static func bits(from code: String) -> [Bool]? {
         guard code.hasPrefix(prefix) else { return nil }

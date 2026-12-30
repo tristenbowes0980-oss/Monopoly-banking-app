@@ -132,7 +132,12 @@ struct GameView: View {
             CardScannerView(player: store.currentPlayer,
                             propertyCount: store.currentPlayer.map {
                                 store.propertyCount(for: $0.id)
-                            } ?? 0) { code in
+                            } ?? 0,
+                            onPickProperty: {
+                                // Manual fallback when scanning
+                                // won't read: pick from the list.
+                                scannedPropertyCode = "MANUAL"
+                            }) { code in
                 // A re-scan of a known card resolves to the code
                 // it was first linked under, flipped cells and
                 // rotation notwithstanding.
@@ -398,7 +403,13 @@ struct PropertySheet: View {
 
     /// The known code this scan matches, if any. Everything in
     /// the sheet works off this, never the raw scan.
-    private var resolvedCode: String { store.resolveScannedCode(code) }
+    /// Set when he picks a property by hand (PICK PROPERTY):
+    /// the sheet then works off that property's known card code,
+    /// so ownership/rent line up with later scans.
+    @State private var manualCode: String?
+    private var resolvedCode: String {
+        manualCode ?? store.resolveScannedCode(code)
+    }
 
     @State private var name = ""
     @State private var amountText = ""
@@ -598,6 +609,10 @@ struct PropertySheet: View {
     private func pick(_ entry: PropertyCatalogEntry) {
         pickedPropertyName = entry.name
         name = entry.name
+        if code == "MANUAL" {
+            manualCode = PropertyCatalog.seededPatterns
+                .first(where: { $0.value == entry.name })?.key
+        }
         // Only Jetpack Soccer Field's rent is known (M65; M130
         // with the full pink set) — prefill it, still editable.
         // Every other property's price/rent is typed by hand.

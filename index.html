@@ -232,7 +232,13 @@
   }
   .scan-status {
     position: absolute; left: 16px; right: 16px; bottom: 18px; text-align: center;
-    color: #fff; font-size: 19px; font-weight: 900; text-shadow: 0 2px 8px #000;
+    color: #fff; font-size: 20px; font-weight: 900; text-shadow: 0 2px 8px #000;
+    background: rgba(0,0,0,.55); border-radius: 16px; padding: 10px 14px;
+  }
+  .scan-box {
+    position: absolute; border: 5px solid #2ee66b; border-radius: 14px;
+    box-shadow: 0 0 0 3px rgba(0,0,0,.45), 0 0 22px rgba(46,230,107,.8);
+    pointer-events: none; display: none;
   }
   .scanner .scan-actions {
     padding: 14px 16px calc(16px + env(safe-area-inset-bottom)); background: #06281a;
@@ -1110,18 +1116,19 @@ function doReset() {
 /* The real cards have a black square with a white 9x9 pixel-grid marker.
    We find the dark square, sample its 9x9 cells over 3 steady frames, and
    fuzzy-match the fingerprint against linked cards (any rotation). */
-const scanner = { active: false, stream: null, raf: 0, ctx: null, frames: [], last: 0 };
-const GRID = 9, MATCH_MAX = 7, MATCH_MARGIN = 6, STEADY_MAX = 4, STEADY_FRAMES = 5;
+const scanner = { active: false, stream: null, raf: 0, ctx: null, frames: [], last: 0, misses: 0 };
+const GRID = 9, MATCH_MAX = 10, MATCH_MARGIN = 4, STEADY_MAX = 8, STEADY_FRAMES = 4;
 
 function startScan(ctx) {
   scanner.ctx = ctx;
   scanner.frames = [];
+  scanner.misses = 0;
   const pickBtn = ctx.mode === "game"
-    ? '<button class="btn btn-gold" onclick="scanPickInstead()">Pick Card Instead</button>' : "";
+    ? '<button class="btn btn-gold" onclick="scanPickInstead()">👆 PICK PROPERTY</button>' : "";
   document.getElementById("scanner-root").innerHTML =
     '<div class="scanner"><div class="cam-wrap">' +
     '<video id="scan-video" playsinline muted autoplay></video>' +
-    '<div class="scan-guide"></div>' +
+    '<div class="scan-guide"></div><div class="scan-box" id="scan-box"></div>' +
     '<div class="scan-status" id="scan-status">Starting camera…</div></div>' +
     '<div class="scan-actions">' + pickBtn +
     '<button class="btn btn-white' + (pickBtn ? '' : ' only') + '" onclick="stopScan()">Cancel</button>' +
@@ -1139,7 +1146,7 @@ function startScan(ctx) {
     const video = document.getElementById("scan-video");
     video.srcObject = stream;
     video.play().catch(function () {});
-    setScanStatus("Point at the black square code on the card.");
+    setScanStatus("No code found — point at the black square on the card.");
     scanner.raf = requestAnimationFrame(scanLoop);
   }).catch(function () {
     scanError("Camera permission was denied or no camera was found.");
@@ -1147,7 +1154,7 @@ function startScan(ctx) {
 }
 function scanError(msg) {
   const canPick = scanner.ctx && scanner.ctx.mode === "game";
-  setScanStatus(msg + (canPick ? " No problem — tap “Pick Card Instead” below." : " Tap Cancel to go back."));
+  setScanStatus(msg + (canPick ? " No problem — tap PICK PROPERTY below." : " Tap Cancel to go back."));
 }
 function setScanStatus(msg) {
   const el = document.getElementById("scan-status");
@@ -1178,24 +1185,50 @@ function scanLoop(now) {
   scanCanvas.width = w; scanCanvas.height = h;
   const g = scanCanvas.getContext("2d", { willReadFrequently: true });
   g.drawImage(video, 0, 0, w, h);
-  let fp = null;
-  try { fp = fingerprintFrame(g.getImageData(0, 0, w, h), w, h); } catch (e) { fp = null; }
-  if (!fp) {
-    scanner.frames = [];
-    setScanStatus("Point at the black square code on the card.");
+  let res = null;
+  try { res = analyzeFrame(g.getImageData(0, 0, w, h), w, h); } catch (e) { res = null; }
+  showScanBox(res && res.box, video, w, h);
+  if (!res || !res.bits) {
+    // A missed frame (glare blink, hand shake) must not wipe progress.
+    scanner.misses++;
+    if (scanner.misses > 5) scanner.frames = [];
+    setScanStatus((res && res.hint) || "No code found — point at the black square on the card.");
     return;
   }
-  if (scanner.frames.length && hamming(fp, scanner.frames[0]) > STEADY_MAX) scanner.frames = [];
-  scanner.frames.push(fp);
+  scanner.misses = 0;
+  const fp = res.bits;
+  if (scanner.frames.length && hamming(fp, scanner.frames[scanner.frames.length - 1]) > STEADY_MAX) {
+    scanner.frames = [fp]; // a different card came into view — start over with it
+  } else {
+    scanner.frames.push(fp);
+  }
   if (scanner.frames.length >= STEADY_FRAMES) {
-    const agreed = majorityBits(scanner.frames);
+    const agreed = majorityBits(scanner.frames.slice(-STEADY_FRAMES));
     scanner.frames = [];
     acceptFingerprint(agreed);
   } else {
-    setScanStatus("Got it — hold steady… " + scanner.frames.length + "/" + STEADY_FRAMES);
+    setScanStatus("✅ I see it — hold steady… " + scanner.frames.length + "/" + STEADY_FRAMES);
   }
 }
+function showScanBox(box, video, frameW, frameH) {
+  const el = document.getElementById("scan-box");
+  if (!el) return;
+  if (!box) { el.style.display = "none"; return; }
+  // Map analysis-frame coords onto the displayed video (object-fit: cover).
+  const wrap = video.parentElement.getBoundingClientRect();
+  const scale = Math.max(wrap.width / frameW, wrap.height / frameH);
+  const offX = (wrap.width - frameW * scale) / 2, offY = (wrap.height - frameH * scale) / 2;
+  el.style.display = "block";
+  el.style.left = (offX + box.x * scale) + "px";
+  el.style.top = (offY + box.y * scale) + "px";
+  el.style.width = (box.w * scale) + "px";
+  el.style.height = (box.h * scale) + "px";
+}
 function fingerprintFrame(img, w, h) {
+  const r = analyzeFrame(img, w, h);
+  return r ? r.bits : null;
+}
+function analyzeFrame(img, w, h) {
   const d = img.data;
   const gray = new Float32Array(w * h);
   const hist = new Array(256).fill(0);
@@ -1214,7 +1247,7 @@ function fingerprintFrame(img, w, h) {
     const between = wB * wF * (mB - mF) * (mB - mF);
     if (between > best) { best = between; thresh = i; }
   }
-  thresh = Math.max(55, Math.min(150, thresh));
+  thresh = Math.max(45, Math.min(170, thresh));
 
   // Largest dark, roughly-square blob (step 2 for speed).
   const step = 2, gw = Math.floor(w / step), gh = Math.floor(h / step);
@@ -1222,7 +1255,7 @@ function fingerprintFrame(img, w, h) {
   for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
     dark[y * gw + x] = gray[(y * step) * w + x * step] < thresh ? 1 : 0;
   }
-  let bestBox = null, bestScore = 0;
+  let bestBox = null, bestScore = 0, sawSmall = false, sawCutOff = false;
   const stack = [];
   for (let s = 0; s < gw * gh; s++) {
     if (!dark[s] || seen[s]) continue;
@@ -1243,49 +1276,84 @@ function fingerprintFrame(img, w, h) {
       }
     }
     const bw = maxX - minX + 1, bh = maxY - minY + 1;
-    if (count < gw * gh * 0.008) continue;
-    if (bw < gw * 0.2 || bh < gh * 0.2) continue;
+    if (count < gw * gh * 0.003) continue;
     const aspect = bw / bh;
-    if (aspect < 0.78 || aspect > 1.28) continue;
+    if (aspect < 0.55 || aspect > 1.85) continue; // tilt foreshortens one side
     const fill = count / (bw * bh);
-    if (fill < 0.5 || fill > 0.92) continue;
-    if (minX <= 1 || minY <= 1 || maxX >= gw - 2 || maxY >= gh - 2) continue; // cut off
+    if (fill < 0.30 || fill > 0.95) continue; // rotated marker fills less of its bbox
+    if (bw < gw * 0.13 || bh < gh * 0.13) { sawSmall = true; continue; }
+    if (minX <= 0 || minY <= 0 || maxX >= gw - 1 || maxY >= gh - 1) { sawCutOff = true; continue; }
     const score = count * (1 - Math.abs(1 - aspect));
     if (score > bestScore) { bestScore = score; bestBox = { minX, minY, bw, bh }; }
   }
-  if (!bestBox) return null;
+  if (!bestBox) {
+    if (sawCutOff) return { bits: null, box: null, hint: "Too close — move back a little and center the code." };
+    if (sawSmall) return { bits: null, box: null, hint: "I see something small — move closer to the code." };
+    return { bits: null, box: null, hint: "No code found — point at the black square on the card." };
+  }
+  const boxPx = { x: bestBox.minX * step, y: bestBox.minY * step, w: bestBox.bw * step, h: bestBox.bh * step };
 
-  // Sample the 9x9 cells inside the square (center of each cell).
-  const x0 = bestBox.minX * step, y0 = bestBox.minY * step;
+  // Sample the 9x9 cells, trying rotation angles: a handheld card is
+  // rarely axis-aligned, and axis-aligned sampling of a tilted square
+  // scrambles the cells. Score each angle by black/white separation
+  // and how clean the (solid black) outer ring is; keep the best.
   const bwPx = bestBox.bw * step, bhPx = bestBox.bh * step;
-  const means = [];
-  for (let r = 0; r < GRID; r++) for (let c = 0; c < GRID; c++) {
-    const cx = x0 + (c + 0.5) * bwPx / GRID, cy = y0 + (r + 0.5) * bhPx / GRID;
-    const rad = Math.max(1, Math.round(Math.min(bwPx, bhPx) / GRID * 0.22));
-    let total = 0, n = 0;
-    for (let yy = Math.round(cy - rad); yy <= cy + rad; yy++) {
-      if (yy < 0 || yy >= h) continue;
-      for (let xx = Math.round(cx - rad); xx <= cx + rad; xx++) {
-        if (xx < 0 || xx >= w) continue;
-        total += gray[yy * w + xx]; n++;
+  const ccx = boxPx.x + bwPx / 2, ccy = boxPx.y + bhPx / 2;
+  const avg = function (arr) { return arr.reduce(function (t, v) { return t + v; }, 0) / arr.length; };
+  function sampleAt(deg) {
+    const th = deg * Math.PI / 180, cos = Math.cos(th), sin = Math.sin(th);
+    const denom = Math.abs(cos) + Math.abs(sin);
+    const sx = bwPx / denom, sy = bhPx / denom;
+    const rad = Math.max(1, Math.round(Math.min(sx, sy) / GRID * 0.22));
+    const means = [];
+    for (let r = 0; r < GRID; r++) for (let c = 0; c < GRID; c++) {
+      const u = (c + 0.5) / GRID - 0.5, v = (r + 0.5) / GRID - 0.5;
+      const px = ccx + (u * sx) * cos - (v * sy) * sin;
+      const py = ccy + (u * sx) * sin + (v * sy) * cos;
+      let total = 0, n = 0;
+      for (let yy = Math.round(py - rad); yy <= py + rad; yy++) {
+        if (yy < 0 || yy >= h) continue;
+        for (let xx = Math.round(px - rad); xx <= px + rad; xx++) {
+          if (xx < 0 || xx >= w) continue;
+          total += gray[yy * w + xx]; n++;
+        }
       }
+      means.push(n ? total / n : 0);
     }
-    means.push(n ? total / n : 0);
+    // Percentile black/white levels: one glare-blasted or shadowed cell
+    // shouldn't wreck the read the way raw min/max did.
+    const sorted = means.slice().sort(function (a, b) { return a - b; });
+    const lo = avg(sorted.slice(0, 12)), hi = avg(sorted.slice(-12));
+    const mid = (lo + hi) / 2;
+    let bits = "", ones = 0, ringOnes = 0;
+    means.forEach(function (m, i) {
+      const b = m > mid ? "1" : "0"; bits += b;
+      if (b === "1") {
+        ones++;
+        const r = (i / GRID) | 0, c = i % GRID;
+        if (r === 0 || r === GRID - 1 || c === 0 || c === GRID - 1) ringOnes++;
+      }
+    });
+    const score = (hi - lo) - ringOnes * 14 - Math.abs(ones - 25) * 1.5;
+    return { bits, ones, ringOnes, lo, hi, score };
   }
-  const lo = Math.min.apply(null, means), hi = Math.max.apply(null, means);
-  if (hi - lo < 90 || lo > 85 || hi < 165) return null; // need real black/white marker contrast
-  const mid = (lo + hi) / 2;
-  let bits = "", ones = 0;
-  means.forEach(function (m) { const b = m > mid ? "1" : "0"; bits += b; if (b === "1") ones++; });
-  if (ones < 12 || ones > 38) return null; // real cards: 17-32 white cells
-  // The marker's outer ring is solid black. A room object almost never
-  // has a clean dark border ring, so require it (allow 1 stray cell).
-  let ringOnes = 0;
-  for (let r = 0; r < GRID; r++) for (let c = 0; c < GRID; c++) {
-    if ((r === 0 || r === GRID - 1 || c === 0 || c === GRID - 1) && bits[r * GRID + c] === "1") ringOnes++;
+  let bestRead = null;
+  for (let deg = -40; deg <= 40; deg += 5) {
+    const read = sampleAt(deg);
+    if (!bestRead || read.score > bestRead.score) bestRead = read;
   }
-  if (ringOnes > 1) return null;
-  return bits;
+  if (bestRead.hi - bestRead.lo < 55 || bestRead.lo > 125 || bestRead.hi < 115) {
+    return { bits: null, box: boxPx, hint: "Too much glare or too dark — tilt the card a little." };
+  }
+  if (bestRead.ones < 8 || bestRead.ones > 45) {
+    return { bits: null, box: boxPx, hint: sawCutOff ? "Too close — move back a little and center the code." : "Almost — center the black square in the box." };
+  }
+  // The marker's outer ring is solid black; glare can wash out a few
+  // ring cells on a glossy card, so allow up to 3.
+  if (bestRead.ringOnes > 3) {
+    return { bits: null, box: boxPx, hint: sawCutOff ? "Too close — move back a little and center the code." : "Almost — hold the card flat and center the code." };
+  }
+  return { bits: bestRead.bits, box: boxPx, hint: null };
 }
 function hamming(a, b) {
   let n = 0;
