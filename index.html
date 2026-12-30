@@ -423,7 +423,9 @@ const SEEDED_CARD_PATTERNS = {
   "000000000000111000000111110001010010010101110001100100000001000001001100000000000": "time-machine"
 };
 function seedCardLinks() {
+  const skip = (typeof S !== "undefined" && S.unlinkedSeeded) || [];
   Object.keys(SEEDED_CARD_PATTERNS).forEach(function (bits) {
+    if (skip.indexOf(bits) >= 0) return;
     if (!S.links[bits]) S.links[bits] = { type: "property", id: SEEDED_CARD_PATTERNS[bits] };
   });
 }
@@ -442,7 +444,7 @@ function freshState() {
     v: 2, started: false, startMoney: 1500, current: 0,
     players: [newPlayer(0), newPlayer(1)],
     owners: {}, prices: {}, rents: {}, custom: [],
-    history: [], undo: [], links: {}
+    history: [], undo: [], links: {}, unlinkedSeeded: []
   };
 }
 let S = freshState();
@@ -1036,6 +1038,7 @@ function openSettings() {
     '<button class="btn btn-white" onclick="doUndo()">Undo Last</button>' +
     (S.started ? '<button class="btn btn-white" onclick="confirmNewGame()">New Game (keeps photos)</button>' +
     '<button class="btn btn-blue" onclick="confirmEndGame()">End Game Now 🏆</button>' : '') +
+    '<button class="btn btn-white" onclick="openUnlinkList()">Unlink a Card</button>' +
     '<button class="btn btn-white" onclick="confirmForgetLinks()">Forget Linked Cards (' + linkCount + ')</button>' +
     '<button class="btn btn-red" onclick="confirmReset()">Reset Everything</button>' +
     '<button class="btn btn-white small" onclick="closeSheet()">Close</button>');
@@ -1049,13 +1052,31 @@ function openHistory() {
   openSheet(sheetHead("History", "") + '<div class="history-list">' + rows + '</div>' +
     '<button class="btn btn-white small" style="margin-top:16px" onclick="openSettings()">Back</button>');
 }
+function openUnlinkList() {
+  const rows = Object.keys(S.links).map(function (bits) {
+    const link = S.links[bits];
+    const name = link.type === "property"
+      ? ((propById(link.id) || {}).name || link.id)
+      : ((playerById(link.id) || {}).name || "Player") + " (player card)";
+    return '<button class="btn btn-white" onclick="unlinkCard(\'' + bits + '\')">Unlink ' + esc(name) + '</button>';
+  }).join("");
+  openSheet(sheetHead("Unlink a Card", "Tap a card to unlink it. Scanning it will ask what it is again.") +
+    (rows || "<div>No linked cards.</div>") +
+    '<button class="btn btn-white small" onclick="openSettings()">Back</button>');
+}
+function unlinkCard(bits) {
+  delete S.links[bits];
+  if (SEEDED_CARD_PATTERNS[bits] && S.unlinkedSeeded.indexOf(bits) < 0) S.unlinkedSeeded.push(bits);
+  save(); openUnlinkList(); render();
+  toast("Card unlinked.");
+}
 function confirmForgetLinks() {
   openSheet(sheetHead("Forget Linked Cards?", "Scanned cards will ask which property they are again. Balances and properties stay.") +
     '<button class="btn btn-red" onclick="forgetLinks()">Yes, Forget Them</button>' +
     '<button class="btn btn-white small" onclick="openSettings()">Cancel</button>');
 }
 function forgetLinks() {
-  S.links = {}; seedCardLinks(); save(); closeSheet(); render();
+  S.links = {}; S.unlinkedSeeded = []; seedCardLinks(); save(); closeSheet(); render();
   toast("Linked cards forgotten.");
 }
 function confirmNewGame() {
@@ -1090,7 +1111,7 @@ function doReset() {
    We find the dark square, sample its 9x9 cells over 3 steady frames, and
    fuzzy-match the fingerprint against linked cards (any rotation). */
 const scanner = { active: false, stream: null, raf: 0, ctx: null, frames: [], last: 0 };
-const GRID = 9, MATCH_MAX = 12, MATCH_MARGIN = 4, STEADY_MAX = 8;
+const GRID = 9, MATCH_MAX = 7, MATCH_MARGIN = 6, STEADY_MAX = 4, STEADY_FRAMES = 5;
 
 function startScan(ctx) {
   scanner.ctx = ctx;
@@ -1118,7 +1139,7 @@ function startScan(ctx) {
     const video = document.getElementById("scan-video");
     video.srcObject = stream;
     video.play().catch(function () {});
-    setScanStatus("Fit the black square inside the yellow box.");
+    setScanStatus("Point at the black square code on the card.");
     scanner.raf = requestAnimationFrame(scanLoop);
   }).catch(function () {
     scanError("Camera permission was denied or no camera was found.");
@@ -1161,17 +1182,17 @@ function scanLoop(now) {
   try { fp = fingerprintFrame(g.getImageData(0, 0, w, h), w, h); } catch (e) { fp = null; }
   if (!fp) {
     scanner.frames = [];
-    setScanStatus("Fit the black square inside the yellow box.");
+    setScanStatus("Point at the black square code on the card.");
     return;
   }
   if (scanner.frames.length && hamming(fp, scanner.frames[0]) > STEADY_MAX) scanner.frames = [];
   scanner.frames.push(fp);
-  if (scanner.frames.length >= 3) {
+  if (scanner.frames.length >= STEADY_FRAMES) {
     const agreed = majorityBits(scanner.frames);
     scanner.frames = [];
     acceptFingerprint(agreed);
   } else {
-    setScanStatus("Got it — hold steady… " + scanner.frames.length + "/3");
+    setScanStatus("Got it — hold steady… " + scanner.frames.length + "/" + STEADY_FRAMES);
   }
 }
 function fingerprintFrame(img, w, h) {
@@ -1223,33 +1244,14 @@ function fingerprintFrame(img, w, h) {
     }
     const bw = maxX - minX + 1, bh = maxY - minY + 1;
     if (count < gw * gh * 0.008) continue;
-    if (bw < gw * 0.12 || bh < gh * 0.12) continue;
+    if (bw < gw * 0.2 || bh < gh * 0.2) continue;
     const aspect = bw / bh;
-    if (aspect < 0.55 || aspect > 1.8) continue;
+    if (aspect < 0.78 || aspect > 1.28) continue;
     const fill = count / (bw * bh);
-    if (fill < 0.42 || fill > 0.99) continue;
+    if (fill < 0.5 || fill > 0.92) continue;
     if (minX <= 1 || minY <= 1 || maxX >= gw - 2 || maxY >= gh - 2) continue; // cut off
     const score = count * (1 - Math.abs(1 - aspect));
     if (score > bestScore) { bestScore = score; bestBox = { minX, minY, bw, bh }; }
-  }
-  if (!bestBox) {
-    // Fallback: bounding box of all dark pixels near the center (handles
-    // markers whose black cells are not one connected blob).
-    let minX = gw, maxX = -1, minY = gh, maxY = -1, count = 0;
-    for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
-      if (!dark[y * gw + x]) continue;
-      if (x < gw * 0.06 || x > gw * 0.94 || y < gh * 0.06 || y > gh * 0.94) continue;
-      count++;
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (y < minY) minY = y; if (y > maxY) maxY = y;
-    }
-    if (maxX > 0) {
-      const bw = maxX - minX + 1, bh = maxY - minY + 1, aspect = bw / bh;
-      const fill = count / (bw * bh);
-      if (bw >= gw * 0.15 && bh >= gh * 0.15 && aspect > 0.6 && aspect < 1.65 && fill > 0.3 && fill < 0.97) {
-        bestBox = { minX: minX, minY: minY, bw: bw, bh: bh };
-      }
-    }
   }
   if (!bestBox) return null;
 
@@ -1271,11 +1273,18 @@ function fingerprintFrame(img, w, h) {
     means.push(n ? total / n : 0);
   }
   const lo = Math.min.apply(null, means), hi = Math.max.apply(null, means);
-  if (hi - lo < 55) return null; // not enough black/white contrast
+  if (hi - lo < 90 || lo > 85 || hi < 165) return null; // need real black/white marker contrast
   const mid = (lo + hi) / 2;
   let bits = "", ones = 0;
   means.forEach(function (m) { const b = m > mid ? "1" : "0"; bits += b; if (b === "1") ones++; });
-  if (ones < 4 || ones > GRID * GRID - 4) return null;
+  if (ones < 12 || ones > 38) return null; // real cards: 17-32 white cells
+  // The marker's outer ring is solid black. A room object almost never
+  // has a clean dark border ring, so require it (allow 1 stray cell).
+  let ringOnes = 0;
+  for (let r = 0; r < GRID; r++) for (let c = 0; c < GRID; c++) {
+    if ((r === 0 || r === GRID - 1 || c === 0 || c === GRID - 1) && bits[r * GRID + c] === "1") ringOnes++;
+  }
+  if (ringOnes > 1) return null;
   return bits;
 }
 function hamming(a, b) {

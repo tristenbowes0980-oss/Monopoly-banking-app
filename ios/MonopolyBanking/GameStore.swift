@@ -14,10 +14,10 @@ enum MarkerCode {
     /// Most flipped cells (of 81; the 32 border cells are always
     /// black, so this is really of the 49 inner cells) a re-scan
     /// may differ by and still count as the same card.
-    static let maxMatchDistance = 9
+    static let maxMatchDistance = 7
     /// The best match must beat the runner-up by at least this
     /// much, or the scan is treated as a new, unknown card.
-    static let minMatchMargin = 3
+    static let minMatchMargin = 6
 
     static func bits(from code: String) -> [Bool]? {
         guard code.hasPrefix(prefix) else { return nil }
@@ -100,8 +100,11 @@ final class GameStore: ObservableObject {
            var decoded = try? JSONDecoder().decode(GameState.self, from: data) {
             // Pre-known cards stay known even in older saved games;
             // links Tristen made himself are never overwritten.
+            let unlinked = Set(UserDefaults.standard.stringArray(
+                forKey: "unlinkedSeededCodes") ?? [])
             for (code, name) in PropertyCatalog.seededPatterns
-            where decoded.propertyNames[code] == nil {
+            where decoded.propertyNames[code] == nil
+                && !unlinked.contains(code) {
                 decoded.propertyNames[code] = name
             }
             state = decoded
@@ -216,6 +219,28 @@ final class GameStore: ObservableObject {
     /// ownership, and history are cleared. Linked property-card
     /// patterns are kept (they are card links, not pictures), so
     /// cards linked once stay recognized in the next game.
+    /// Linked cards (code -> display name), for Settings unlink.
+    var linkedCards: [(code: String, name: String)] {
+        state.propertyNames
+            .map { (code: $0.key, name: $0.value) }
+            .sorted { $0.name < $1.name }
+    }
+
+    /// Forget one card link. Seeded cards stay forgotten (the
+    /// code is remembered) until scanned and linked again.
+    func unlinkCard(code: String) {
+        var next = state
+        next.propertyNames[code] = nil
+        if PropertyCatalog.seededPatterns[code] != nil {
+            var unlinked = UserDefaults.standard.stringArray(
+                forKey: "unlinkedSeededCodes") ?? []
+            if !unlinked.contains(code) { unlinked.append(code) }
+            UserDefaults.standard.set(unlinked,
+                                      forKey: "unlinkedSeededCodes")
+        }
+        state = next
+    }
+
     func resetGame() {
         var next = state
         next.isSetupComplete = false

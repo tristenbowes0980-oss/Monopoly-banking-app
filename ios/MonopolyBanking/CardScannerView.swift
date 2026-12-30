@@ -314,7 +314,7 @@ private final class ScannerViewController: UIViewController,
             stableVotes = bits.map { $0 ? 1 : 0 }
         }
 
-        guard stableFrames >= 3 else { return }
+        guard stableFrames >= 5 else { return }
         let bitString = stableBits.map { $0 ? "1" : "0" }.joined()
         report(code: MarkerCode.prefix + bitString)
     }
@@ -356,7 +356,7 @@ private enum MarkerScanner {
     static func readMarkerBits(in pixelBuffer: CVPixelBuffer) -> [Bool]? {
         let request = VNDetectRectanglesRequest()
         request.maximumObservations = 10
-        request.minimumSize = 0.1
+        request.minimumSize = 0.18
         let handler = VNImageRequestHandler(cvPixelBuffer: pixelBuffer,
                                             orientation: .up,
                                             options: [:])
@@ -408,11 +408,11 @@ private enum MarkerScanner {
                                           frameHeight: Int) -> Bool {
         let topWidth = distance(corners[0], corners[1])
         let sideHeight = distance(corners[0], corners[3])
-        guard topWidth >= 110, sideHeight >= 110 else { return false }
+        guard topWidth >= 170, sideHeight >= 170 else { return false }
         guard topWidth <= CGFloat(frameWidth) * 0.98,
               sideHeight <= CGFloat(frameHeight) * 0.98 else { return false }
         let ratio = topWidth / sideHeight
-        return ratio >= 0.72 && ratio <= 1.38
+        return ratio >= 0.8 && ratio <= 1.25
     }
 
     private static func distance(_ a: CGPoint, _ b: CGPoint) -> CGFloat {
@@ -484,7 +484,7 @@ private enum MarkerScanner {
         let darkLevel = sorted[sorted.count / 10]
         let brightLevel = sorted[sorted.count * 9 / 10]
         let contrast = brightLevel - darkLevel
-        guard contrast >= 70 else { return nil }
+        guard contrast >= 100, darkLevel <= 90, brightLevel >= 170 else { return nil }
         let threshold = (darkLevel + brightLevel) / 2
         let bits = values.map { $0 > threshold }
 
@@ -509,9 +509,9 @@ private enum MarkerScanner {
 
         // The real marker: black border ring (32 cells), a real
         // mix inside, and cells that commit to black or white.
-        guard borderDark >= 28,
-              innerWhite >= 6, innerWhite <= 42,
-              ambiguous <= 8 else { return nil }
+        guard borderDark >= 31,
+              innerWhite >= 12, innerWhite <= 38,
+              ambiguous <= 4 else { return nil }
 
         let score = borderDark * 10 - ambiguous * 5
             + Int(min(contrast, 200) / 10)

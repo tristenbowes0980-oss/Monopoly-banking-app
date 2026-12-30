@@ -33,6 +33,7 @@ struct GameView: View {
 
     @State private var activeAction: MoneyAction?
     @State private var showingHistory = false
+    @State private var showingUnlink = false
     @State private var scanningProperty = false
     @State private var scannedPropertyCode: String?
     @State private var confirmingNewGame = false
@@ -153,6 +154,21 @@ struct GameView: View {
             HistoryView()
                 .environmentObject(store)
         }
+        .sheet(isPresented: $showingUnlink) {
+            NavigationStack {
+                List {
+                    ForEach(store.linkedCards, id: \.code) { card in
+                        Button(role: .destructive) {
+                            store.unlinkCard(code: card.code)
+                        } label: {
+                            Label("Unlink \(card.name)",
+                                  systemImage: "link.badge.plus")
+                        }
+                    }
+                }
+                .navigationTitle("Unlink a Card")
+            }
+        }
         .fullScreenCover(isPresented: $showingJailGame) {
             JailGameView()
                 .environmentObject(store)
@@ -213,6 +229,11 @@ struct GameView: View {
                     Label("Undo Last", systemImage: "arrow.uturn.backward")
                 }
                 .disabled(store.transactions.isEmpty)
+                Button {
+                    showingUnlink = true
+                } label: {
+                    Label("Unlink a Card", systemImage: "link.badge.plus")
+                }
                 Button {
                     showingWinner = true
                 } label: {
